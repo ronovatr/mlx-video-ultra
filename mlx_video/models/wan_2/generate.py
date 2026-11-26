@@ -85,6 +85,7 @@ def generate_video(
     no_compile: bool = False,
     trim_first_frames: int = 0,
     debug_latents: bool = False,
+    save_latents: str | None = None,
 ):
     """Generate video using Wan pipeline (supports T2V and I2V).
 
@@ -540,7 +541,9 @@ def generate_video(
     sched = sched_cls(num_train_timesteps=config.num_train_timesteps)
     sched.set_timesteps(steps, shift=shift)
 
-    # Generate initial noise
+    # Generate initial noise (re-seed after model loading so quantized
+    # nn.quantize calls cannot shift MLX PRNG state relative to bf16)
+    mx.random.seed(seed)
     noise = mx.random.normal(target_shape)
 
     # I2V initialization: TI2V-5B blends image with noise, I2V-14B uses pure noise
@@ -697,6 +700,20 @@ def generate_video(
                 f"{interior.min():8.4f}  {interior.max():8.4f}  {np.abs(interior).mean():8.4f}"
             )
         print()
+
+    # Optional latent dump before VAE decode for separate-process decoding on 32 GB Macs.
+    if save_latents is not None:
+        np.savez(
+            save_latents,
+            latents=np.array(latents),
+            num_frames=num_frames,
+            fps=config.sample_fps,
+            height=height,
+            width=width,
+            trim_first_frames=trim_first_frames,
+        )
+        print(f"\n{Colors.GREEN}Latents saved to {save_latents}{Colors.RESET}")
+        return
 
     # Free transformer models and text embeddings
     if is_dual:
@@ -930,6 +947,13 @@ def main():
         action="store_true",
         help="Print per-temporal-position latent statistics after denoising (diagnostic)",
     )
+    parser.add_argument(
+        "--save-latents",
+        type=str,
+        default=None,
+        help="Save latents to .npz and exit before VAE decode (decode in a "
+        "separate process via vae_decode.py)",
+    )
     args = parser.parse_args()
 
     # Parse guide scale
@@ -970,6 +994,7 @@ def main():
         no_compile=args.no_compile,
         trim_first_frames=args.trim_first_frames,
         debug_latents=args.debug_latents,
+        save_latents=args.save_latents,
     )
 
 

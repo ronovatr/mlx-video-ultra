@@ -1,5 +1,7 @@
 # mlx-video
 
+> **Patched MIT fork (`ronovatr/mlx-video-ultra`)** of [Blaizzy/mlx-video](https://github.com/Blaizzy/mlx-video) adding Wan 2.2 mixed-bit `layer_bits` loading (DiT + UMT5-XXL), the `generate.py` PRNG re-seed fix before `mx.random.normal()`, UMT5 `pos_embedding` preservation, unpadded `encode_text`, native bf16 T5 loading, and `--save-latents` for 32 GB Macs. Quantization scripts and parity benchmarks live in [ronovatr/wan22-ti2v-5b-mlx-ultra](https://github.com/ronovatr/wan22-ti2v-5b-mlx-ultra).
+
 MLX-Video is the best package for inference and finetuning of Image-Video-Audio generation models on your Mac using MLX.
 
 ## Installation

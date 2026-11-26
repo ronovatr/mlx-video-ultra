@@ -28,12 +28,24 @@ def load_wan_model(
     if quantization:
         from mlx_video.models.wan_2.convert import _quantize_predicate
 
-        nn.quantize(
-            model,
-            group_size=quantization["group_size"],
-            bits=quantization["bits"],
-            class_predicate=lambda path, m: _quantize_predicate(path, m),
-        )
+        _lb = quantization.get("layer_bits")
+        if _lb:
+            _gs = int(quantization["group_size"])
+            for _b in sorted(set(int(v) for v in _lb.values())):
+                _targets = {k for k, v in _lb.items() if int(v) == _b}
+                nn.quantize(
+                    model,
+                    group_size=_gs,
+                    bits=_b,
+                    class_predicate=lambda path, m, _t=_targets: path in _t,
+                )
+        else:
+            nn.quantize(
+                model,
+                group_size=quantization["group_size"],
+                bits=quantization["bits"],
+                class_predicate=lambda path, m: _quantize_predicate(path, m),
+            )
 
     weights = mx.load(str(model_path))
 
@@ -81,8 +93,46 @@ def load_t5_encoder(model_path: Path, config):
         num_buckets=config.t5_num_buckets,
         shared_pos=False,
     )
-    weights = mx.load(str(model_path))
-    weights = {k: v.astype(mx.float32) for k, v in weights.items()}
+    import json as _json
+
+    weights, _meta = mx.load(str(model_path), return_metadata=True)
+    tq = None
+    if _meta and _meta.get("t5_quantization"):
+        try:
+            tq = _json.loads(_meta["t5_quantization"])
+        except (ValueError, TypeError):
+            tq = None
+    if tq is not None:
+        # Self-describing quantized T5 support: safetensors metadata describes
+        # uniform or per-layer mixed-bit quantization.
+        _lb = tq.get("layer_bits")
+        if _lb:
+            for _b in sorted(set(int(v) for v in _lb.values())):
+                _targets = {k for k, v in _lb.items() if int(v) == _b}
+                nn.quantize(
+                    encoder,
+                    group_size=int(tq["group_size"]),
+                    bits=_b,
+                    class_predicate=lambda p, m, _t=_targets: p in _t,
+                )
+        else:
+            if tq.get("include_embedding"):
+                if tq.get("keep_pos_embedding"):
+                    _pred = lambda p, m: isinstance(m, nn.Linear) or p == "token_embedding"
+                else:
+                    _pred = lambda p, m: isinstance(m, (nn.Linear, nn.Embedding))
+            else:
+                _pred = lambda p, m: isinstance(m, nn.Linear)
+            nn.quantize(
+                encoder,
+                group_size=int(tq["group_size"]),
+                bits=int(tq["bits"]),
+                class_predicate=_pred,
+            )
+    # Keep bf16 T5 weights native (QK^T/softmax already run in fp32 in
+    # text_encoder.py), saving ~22 GB peak RAM on unified memory Macs.
+    if tq is None and any(w.dtype not in (mx.float32, mx.bfloat16) for w in weights.values()):
+        weights = {k: v.astype(mx.float32) for k, v in weights.items()}
     encoder.load_weights(list(weights.items()))
     mx.eval(encoder.parameters())
     return encoder
@@ -174,10 +224,11 @@ def encode_text(
         Text embeddings [L, dim]
     """
     prompt = _clean_text(prompt)
+    # Tokenize without forced 512-token padding to avoid wasting 85-95% attention FLOPs.
     tokens = tokenizer(
         prompt,
         max_length=text_len,
-        padding="max_length",
+        padding=False,
         truncation=True,
         return_tensors="np",
     )
@@ -185,7 +236,4 @@ def encode_text(
     mask = mx.array(tokens["attention_mask"])
 
     embeddings = encoder(ids, mask=mask)
-
-    # Return only non-padding tokens
-    seq_len = int(mask.sum().item())
-    return embeddings[0, :seq_len]
+    return embeddings[0]
