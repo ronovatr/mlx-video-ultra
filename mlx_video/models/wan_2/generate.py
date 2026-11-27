@@ -385,11 +385,14 @@ def generate_video(
             img_chw = img_arr.transpose(2, 0, 1)  # [3, H, W]
 
             # Build video: first frame = image, rest = zeros -> [3, F, H, W]
-            # Chunked encoding processes 1-frame + 4-frame chunks with temporal caching
+            # Chunked encoding processes 1-frame + 4-frame chunks with temporal caching.
+            # Use gen_frames (not num_frames): --trim-first-frames extends the
+            # denoising latent by N*4 extra pixel frames, and channel-concat y
+            # must have the same T as noise or mx.concatenate crashes.
             video = mx.concatenate(
                 [
                     img_chw[:, None, :, :],
-                    mx.zeros((3, num_frames - 1, height, width)),
+                    mx.zeros((3, gen_frames - 1, height, width)),
                 ],
                 axis=1,
             )
@@ -401,9 +404,9 @@ def generate_video(
             z_video = z_video[0]  # [16, T_lat, H_lat, W_lat]
 
             # Build mask: 1 for first frame, 0 for rest -> rearrange to [4, T_lat, H, W]
-            msk = mx.ones((1, num_frames, h_latent, w_latent))
+            msk = mx.ones((1, gen_frames, h_latent, w_latent))
             msk = mx.concatenate(
-                [msk[:, :1], mx.zeros((1, num_frames - 1, h_latent, w_latent))], axis=1
+                [msk[:, :1], mx.zeros((1, gen_frames - 1, h_latent, w_latent))], axis=1
             )
             # Repeat first frame 4x, concat rest: [1, 4 + (F-1), H_lat, W_lat]
             msk = mx.concatenate(
