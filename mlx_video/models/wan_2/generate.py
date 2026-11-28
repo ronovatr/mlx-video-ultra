@@ -40,6 +40,20 @@ class Colors:
 _build_i2v_mask = build_i2v_mask
 
 
+def _cfg_scale_for_step(guide_scale, is_dual: bool, timestep_val, boundary):
+    """CFG scale for this denoising step.
+
+    Dual-expert Wan2.2 configs store (low, high) pairs, but the CLI documents
+    `--guide-scale` as "single float or low,high pair". Indexing a float as a
+    pair raises TypeError on the first CFG step of a dual 14B run.
+    """
+    if isinstance(guide_scale, (int, float)):
+        return float(guide_scale)
+    if is_dual:
+        return guide_scale[1] if timestep_val >= boundary else guide_scale[0]
+    return guide_scale[0]
+
+
 def _best_output_size(w, h, dw, dh, max_area):
     """Compute the best output resolution that fits within max_area while
     preserving the input aspect ratio and satisfying alignment constraints.
@@ -625,14 +639,7 @@ def generate_video(
             del preds
         else:
             # CFG: batch cond + uncond into single B=2 forward pass
-            if is_dual:
-                gs = guide_scale[1] if timestep_val >= boundary else guide_scale[0]
-            else:
-                gs = (
-                    guide_scale
-                    if isinstance(guide_scale, (int, float))
-                    else guide_scale[0]
-                )
+            gs = _cfg_scale_for_step(guide_scale, is_dual, timestep_val, boundary)
 
             if is_i2v_mask_blend:
                 t_tokens = i2v_mask_tokens * timestep_val
